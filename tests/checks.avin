@@ -1,0 +1,152 @@
+module tests
+
+// Health answers, without a connection: liveness with no checks and with checks; readiness passing,
+// failing with a reason, timing out, and every check run at once; the plain summary and the
+// `?verbose` one, in the order the checks were given; readiness flipped off and on, and a program
+// started not ready; a reason with line breaks and a long one tidied; the traps of a check's name and
+// timeout and of a path.
+import avin.threads.{Atomic, sleep}
+import avin.time.{millis, monotonic, seconds}
+import dev.turbineserver.health.{check, health}
+
+@test("liveness and readiness with no checks are ok, at the default paths")
+bare()
+  val h = health()
+  assertEq(show(h.live(req("/livez"))), "200 ok| Some(no-store)")
+  assertEq(show(h.live(req("/livez?verbose"))), "200 ok| Some(no-store)")
+  assertEq(show(h.ready(req("/readyz"))), "200 ok| Some(no-store)")
+  assertEq(h.livePath + " " + h.readyPath, "/livez /readyz")
+
+@test("readiness with a passing, a failing and a timing-out check fails, listed under `?verbose` only")
+mixedOutcomes()
+  val h = health(
+    [
+      passes("db"),
+      check("cache", () -> Err("connection refused")),
+      check("slow", () ->
+        sleep(millis(400))
+        Ok(()), timeout = millis(50))
+    ]
+  )
+  val listed = "503 [+] db ok|[-] cache failed: connection refused|[-] slow timed out after 50ms|failed| Some(no-store)"
+  assertEq(show(h.ready(req("/readyz"))), "503 failed| Some(no-store)")
+  assertEq(show(h.ready(req("/readyz?verbose"))), listed)
+  assertEq(show(h.ready(req("/readyz?verbose=1&x=y"))), listed)
+  assertEq(show(h.ready(req("/readyz?other"))), "503 failed| Some(no-store)")
+
+@test("every check passing answers 200, listed in the order given")
+allPass()
+  assertEq(
+    show(health([passes("a"), passes("b")]).ready(req("/readyz?verbose"))),
+    "200 [+] a ok|[+] b ok|ok| Some(no-store)"
+  )
+
+@test("liveness checks are separate from readiness checks")
+split()
+  val h = health([check("dep", () -> Err("down"))], live = [passes("loop")])
+  assertEq(show(h.live(req("/livez?verbose"))), "200 [+] loop ok|ok| Some(no-store)")
+  assertEq(show(h.ready(req("/readyz"))), "503 failed| Some(no-store)")
+  val deadLive = health(live = [check("loop", () -> Err("stuck"))])
+  assertEq(show(deadLive.live(req("/livez"))), "503 failed| Some(no-store)")
+  assertEq(show(deadLive.ready(req("/readyz"))), "200 ok| Some(no-store)")
+
+@test("the checks run at once: three of 300 ms take well under their sum")
+atOnce()
+  val naps = health(
+    [1, 2, 3].map(i ->
+      check(s"nap$i", () ->
+        sleep(millis(300))
+        Ok(()), timeout = seconds(5)))
+  )
+  val began = monotonic().micros
+  assertEq(show(naps.ready(req("/readyz"))), "200 ok| Some(no-store)")
+  val took = (monotonic().micros - began) / 1000
+  assert(took < 800)
+  assert(took >= 300)
+
+@test("each check has a timeout of its own: the slow one is reported, the quick one is not")
+ownTimeouts()
+  val mixed = health(
+    [
+      check("quick", () -> Ok(()), timeout = millis(30)),
+      check("late", () ->
+        sleep(millis(300))
+        Ok(()), timeout = millis(30))
+    ]
+  )
+  val t0 = monotonic().micros
+  assertEq(
+    show(mixed.ready(req("/readyz?verbose"))),
+    "503 [+] quick ok|[-] late timed out after 30ms|failed| Some(no-store)"
+  )
+  assert((monotonic().micros - t0) / 1000 < 250)
+
+@test("the probes run on each request, and see the world as it is then")
+probesEachTime()
+  val up = Atomic(false)
+  val flip = health([check("flag", () -> if up.load() then Ok(()) else Err("not yet"))])
+  assertEq(show(flip.ready(req("/readyz"))), "503 failed| Some(no-store)")
+  up.store(true)
+  assertEq(show(flip.ready(req("/readyz"))), "200 ok| Some(no-store)")
+
+@test("readiness flipped off answers 503 without asking the checks, and liveness is untouched")
+switched()
+  val asked = Atomic(0)
+  val sw = health([check("count", () ->
+    asked.add(1)
+    Ok(()))])
+  assert(sw.isReady())
+  assertEq(show(sw.ready(req("/readyz"))), "200 ok| Some(no-store)")
+  sw.setReady(false)
+  assert(!sw.isReady())
+  assertEq(show(sw.ready(req("/readyz"))), "503 failed| Some(no-store)")
+  assertEq(show(sw.ready(req("/readyz?verbose"))), "503 [-] ready failed: not ready|failed| Some(no-store)")
+  assertEq(asked.load(), 1)
+  assertEq(show(sw.live(req("/livez"))), "200 ok| Some(no-store)")
+  sw.setReady(true)
+  assertEq(show(sw.ready(req("/readyz"))), "200 ok| Some(no-store)")
+  assertEq(asked.load(), 2)
+
+@test("a program started not ready answers 503 from readiness")
+startsNotReady()
+  assertEq(show(health(ready = false).ready(req("/readyz"))), "503 failed| Some(no-store)")
+
+@test("a reason is one line and at most 200 characters")
+tidied()
+  val wordy = health([check("w", () -> Err("line one\nline two\r\nthree")), check("v", () -> Err("x".repeat(500)))])
+  val lines = wordy.ready(req("/readyz?verbose")).text.split("\n")
+  assertEq(lines.length, 4)
+  assertEq(lines(0), "[-] w failed: line one line two  three")
+  assertEq(lines(1).charCount, 217)
+
+@test("custom paths beginning with `/` are taken")
+customPaths()
+  assertEq(health(livePath = "/alive", readyPath = "/up").livePath, "/alive")
+
+@test(should_trap: "a ready path of `ready`: it begins with `/`")
+readyPathTrap()
+  _ = health(readyPath = "ready")
+
+@test(should_trap: "a live path of `alive`: it begins with `/`")
+livePathTrap()
+  _ = health(livePath = "alive")
+
+@test(should_trap: "a check named \"\": a name is at least one character")
+emptyNameTrap()
+  _ = check("", () -> Ok(()))
+
+@test(should_trap: "a check's name holds a control character")
+controlNameTrap()
+  _ = check("db\nmain", () -> Ok(()))
+
+@test(should_trap: "a check's name holds a control character")
+deleteNameTrap()
+  _ = check("db\u{7f}", () -> Ok(()))
+
+@test(should_trap: "a check with a timeout of 0s: it is more than zero")
+zeroTimeoutTrap()
+  _ = check("db", () -> Ok(()), timeout = millis(0))
+
+@test(should_trap: "it is more than zero")
+negativeTimeoutTrap()
+  _ = check("db", () -> Ok(()), timeout = millis(-5))

@@ -1,0 +1,34 @@
+module tests
+
+// What the tests share: a `GET` for a target, a line showing a health answer's status, body and
+// `Cache-Control`, a check that passes, a route table compiled from a router, and the line a client
+// shows for a served answer.
+import avin.io.IoError
+import avin.net.http
+import avin.net.http.{Response, ServerRequest}
+import dev.turbineserver.health.{check, Check}
+import dev.turbineserver.turbine.{Router, RouteTable}
+
+// A `GET` for `target`.
+req(target: string) -> ServerRequest = ServerRequest("GET", target)
+
+// The status of `r`, its body with each line break shown as `|`, and its `Cache-Control`.
+show(r: Response) -> string = s"${r.status} ${r.text.replace("\n", "|")} ${r.header("Cache-Control")}"
+
+// A check named `name` that always passes.
+passes(name: string) -> Check = check(name, () -> Ok(()))
+
+// The table `r` compiles to, trapping where it does not compile.
+compiled(r: Router) -> RouteTable = r.compile() match
+  Ok(table) -> table
+  Err(problems) -> fail(s"the router does not compile: ${problems.mkString("; ")}")
+
+// The value of `r`, trapping with the error's message where it is one.
+ok[T](r: Result[T, IoError]) -> T = r match
+  Ok(v) -> v
+  Err(e) -> fail(e.message)
+
+// A served answer's status and trimmed body, or `refused` where none came.
+describe(r: Result[Response, http.HttpError]) -> string = r match
+  Ok(res) -> s"${res.status} ${res.text.trim}"
+  Err(_) -> "refused"

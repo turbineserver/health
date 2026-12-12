@@ -1,0 +1,99 @@
+module tests
+
+// The health routes in compiled turbine route tables: mounted at `/` and under a prefix, in the block
+// form and the builder form; `HEAD` answered by the `GET` routes, another method `405` with `Allow`,
+// other paths `404`; custom paths; the parent's middleware covering them; readiness flipped while
+// the table serves; and requests through a server.
+import avin.net.http
+import avin.net.http.{Request, Response, ServerRequest}
+import dev.turbineserver.health.{check, health, Health}
+import dev.turbineserver.turbine.{get, mount, router, Router, RouteTable, Middleware, use}
+
+// An app with a home route and `h`'s routes at `/`, declared by a block.
+blockApp(h: Health) -> Router = router
+  get("/", _ -> Response.text(200, "home"))
+  mount("/", h.routes())
+
+// The same app, built.
+builtApp(h: Health) -> Router = router().get("/", _ -> Response.text(200, "home")).mount("/", h.routes())
+
+// What the table of an app with `h`'s routes at `/` answers.
+rootAnswers(app: (Health) -> Router)
+  val h = health([passes("db")])
+  val table = compiled(app(h))
+  assertEq(show(table.handle(req("/livez"))), "200 ok| Some(no-store)")
+  assertEq(show(table.handle(req("/readyz?verbose"))), "200 [+] db ok|ok| Some(no-store)")
+  assertEq(table.handle(req("/")).text, "home")
+  assertEq(table.handle(ServerRequest("HEAD", "/readyz")).status, 200)
+  val posted = table.handle(ServerRequest("POST", "/readyz"))
+  assertEq(posted.status, 405)
+  assert(posted.header("Allow").isDefined)
+  assertEq(table.handle(req("/healthz")).status, 404)
+  h.setReady(false)
+  assertEq(show(table.handle(req("/readyz"))), "503 failed| Some(no-store)")
+  assertEq(show(table.handle(req("/livez"))), "200 ok| Some(no-store)")
+
+@test("the routes mounted at `/` answer through the table, in the block form")
+blockRoot()
+  rootAnswers(blockApp)
+
+@test("the routes mounted at `/` answer through the table, in the builder form")
+builtRoot()
+  rootAnswers(builtApp)
+
+@test("the block form and the builder form list the same routes")
+sameEndpoints()
+  val listing = (t: RouteTable) -> t.endpoints.map(e -> s"${e.method} ${e.pattern}")
+  val block = compiled(blockApp(health()))
+  assertEq(listing(block), ["GET /", "GET /livez", "GET /readyz"])
+  assertEq(listing(compiled(builtApp(health()))), listing(block))
+
+@test("the routes mounted under a prefix answer there and not at the root, in both forms")
+underPrefix()
+  val h = health(live = [passes("loop")])
+  val block = router
+    mount("/health", h.routes())
+  val built = router().mount("/health", h.routes())
+  for table in [compiled(block), compiled(built)]
+    assertEq(show(table.handle(req("/health/livez?verbose"))), "200 [+] loop ok|ok| Some(no-store)")
+    assertEq(show(table.handle(req("/health/readyz"))), "200 ok| Some(no-store)")
+    assertEq(table.handle(req("/livez")).status, 404)
+
+@test("custom paths are the routes' patterns, and the defaults are then not served")
+customPatterns()
+  val moved = health([passes("a")], livePath = "/healthz", readyPath = "/ready")
+  val table = compiled(router().mount("/", moved.routes()))
+  assertEq(show(table.handle(req("/healthz"))), "200 ok| Some(no-store)")
+  assertEq(show(table.handle(req("/ready"))), "200 ok| Some(no-store)")
+  assertEq(table.handle(req("/livez")).status, 404)
+
+@test("a parent's middleware covers the health routes")
+coveredByParent()
+  val traced: Middleware = h -> r -> h(r).withHeader("X-Traced", "yes")
+  val h = health()
+  val app = router
+    use(traced)
+    mount("/ops", h.routes())
+  val answer = compiled(app).handle(req("/ops/readyz"))
+  assertEq(s"${answer.status} ${answer.header("X-Traced")}", "200 Some(yes)")
+
+@test("a failing readiness check answers 503 through the table")
+failingThroughTable()
+  val h = health([check("db", () -> Err("down"))])
+  assertEq(show(compiled(blockApp(h)).handle(req("/readyz?verbose"))), "503 [-] db failed: down|failed| Some(no-store)")
+
+@test("through a server: liveness, readiness, readiness flipped off, and a method not allowed")
+throughServer()
+  val h = health([passes("db")])
+  val server = http.serve("127.0.0.1", 0, compiled(blockApp(h)).handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  assertEq(describe(http.get(base + "/livez")), "200 ok")
+  val ready = http.get(base + "/readyz?verbose").ok.get
+  assertEq(
+    s"${ready.status} ${ready.text.replace("\n", "|")} ${ready.header("Cache-Control")}",
+    "200 [+] db ok|ok| Some(no-store)"
+  )
+  h.setReady(false)
+  assertEq(describe(http.get(base + "/readyz")), "503 failed")
+  assertEq(http.send(Request("POST", base + "/livez")).ok.get.status, 405)

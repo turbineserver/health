@@ -1,0 +1,90 @@
+module tests
+
+// The README's examples: the app with its health routes at `/`, started not ready and flipped ready,
+// served and drained on a signal; the same router built and mounted under `/health`; the verbose
+// summary of a passing, a failing and a timed-out check; the routes covered by the middleware above.
+import avin.net.http
+import avin.net.http.{Response, ServerRequest}
+import avin.process
+import avin.signal
+import avin.threads.{sleep, spawn}
+import avin.time.{millis, seconds}
+import dev.turbineserver.health.{check, drainOnSignal, health}
+import dev.turbineserver.turbine.{get, mount, router, RouteTable}
+
+readmeItems(r: ServerRequest) -> Response = Response.text(200, "the items")
+
+readmePingDatabase() -> Result[unit, string] = Ok(())
+
+val readmeOps = health([check("db", () -> readmePingDatabase(), timeout = seconds(1))], ready = false)
+
+val readmeApp = router
+  get("/items", readmeItems)
+  mount("/", readmeOps.routes())
+
+val readmeBuiltApp = router().get("/items", readmeItems).mount("/", readmeOps.routes())
+
+// The README's claims about the example, against `table`, while `readmeOps` is not yet ready.
+readmeAnswers(table: RouteTable)
+  readmeOps.setReady(false)
+  assertEq(show(table.handle(req("/readyz"))), "503 failed| Some(no-store)")
+  readmeOps.setReady(true)
+  assertEq(show(table.handle(req("/readyz?verbose"))), "200 [+] db ok|ok| Some(no-store)")
+  assertEq(show(table.handle(req("/livez"))), "200 ok| Some(no-store)")
+  assertEq(table.handle(req("/items")).text, "the items")
+  assertEq(table.handle(ServerRequest("HEAD", "/livez")).status, 200)
+  assertEq(table.handle(ServerRequest("DELETE", "/livez")).status, 405)
+
+@test("the README's claims hold of its block form and of its builder form")
+readmeForms()
+  readmeAnswers(compiled(readmeApp))
+  readmeAnswers(compiled(readmeBuiltApp))
+
+@test("the README's main: served not ready, flipped ready, and drained on `SIGTERM` through the grace")
+readmeMain()
+  val server = http.serve("127.0.0.1", 0, compiled(readmeApp).handle).ok.get
+  val base = s"http://127.0.0.1:${server.port()}"
+  assertEq(describe(http.get(base + "/readyz")), "503 failed")
+  readmeOps.setReady(true)
+  assertEq(describe(http.get(base + "/readyz")), "200 ok")
+  val raiser = spawn(() ->
+    sleep(millis(100))
+    _ = process.signal(process.pid(), signal.Terminate)
+    ())
+  val during = spawn(() ->
+    sleep(millis(250))
+    describe(http.get(base + "/readyz")))
+  assert(ok(drainOnSignal(server, Some(readmeOps), grace = millis(400))))
+  raiser.join()
+  assertEq(during.join(), "503 failed")
+  assertEq(describe(http.get(base + "/items")), "refused")
+
+@test("the README's prefix: mounted under `/health`, the routes are `/health/livez` and `/health/readyz`")
+readmePrefix()
+  val table = compiled(router().mount("/health", readmeOps.routes()))
+  assertEq(table.handle(req("/health/livez")).status, 200)
+  assertEq(table.handle(req("/health/readyz")).status, 503)
+  assertEq(table.handle(req("/livez")).status, 404)
+
+@test("the README's verbose summary: a line per check in order, then the verdict")
+readmeVerbose()
+  val h = health(
+    [
+      check("db", () -> Ok(())),
+      check("cache", () -> Err("connection refused")),
+      check("search", () ->
+        sleep(seconds(3))
+        Ok(()), timeout = seconds(1))
+    ]
+  )
+  val answer = h.ready(req("/readyz?verbose"))
+  assertEq(answer.text, "[+] db ok\n[-] cache failed: connection refused\n[-] search timed out after 1000ms\nfailed\n")
+  assertEq(s"${answer.status} ${answer.header("Content-Type")}".startsWith("503 Some(text/plain"), true)
+
+@test("the README's handlers: `live` and `ready` declared as routes by the application itself")
+readmeHandlers()
+  val h = health()
+  val table = compiled(router().get("/alive", r -> h.live(r)).get("/up", r -> h.ready(r)))
+  assertEq(show(table.handle(req("/alive"))), "200 ok| Some(no-store)")
+  h.setReady(false)
+  assertEq(show(table.handle(req("/up"))), "503 failed| Some(no-store)")

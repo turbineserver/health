@@ -10,7 +10,7 @@ requests in flight finish, within a deadline.
 
 ```hocon
 dependencies {
-  health { git = "github.com/turbineserver/health", version = "0.0.2" }
+  health { git = "github.com/turbineserver/health", version = "0.0.3" }
 }
 ```
 

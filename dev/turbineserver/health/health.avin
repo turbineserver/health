@@ -1,21 +1,16 @@
 module dev.turbineserver.health
 
-// Health routes and a graceful drain for turbine. A `Health` answers two questions a supervisor asks
-// of a server: whether it is alive (`/livez`) and whether it will take traffic (`/readyz`). Each
-// answer is built from named checks, run at once and each within a time of its own, and a plain text
-// summary of them, in full where the request asks `?verbose`. `routes()` is a turbine `Router` of the
-// two, to mount where the application wants them. A program flips readiness itself, while it starts
-// and while it drains before it stops. `drain` and `drainOnSignal` stop a server in the order a load
-// balancer needs: not ready first, then no new connections, then the requests in flight finish,
-// within a deadline.
+// Health routes for turbine. A `Health` answers two questions a supervisor asks of a server: whether
+// it is alive (`/livez`) and whether it will take traffic (`/readyz`). Each answer is built from
+// named checks, run at once and each within a time of its own, and a plain text summary of them, in
+// full where the request asks `?verbose`. `routes()` is a turbine `Router` of the two, to mount where
+// the application wants them. Readiness follows the application's `Lifecycle`: not ready while it
+// starts and once it drains, and its checks are asked only while it is ready.
 
-import avin.io.IoError
-import avin.net.TcpServer
 import avin.net.http.{Response, ServerRequest}
-import avin.signal
-import avin.threads.{Atomic, Promise, sleep, spawn}
-import avin.time.{Duration, millis, monotonic, seconds}
-import dev.turbineserver.turbine.{router, Router}
+import avin.threads.{Promise, spawn}
+import avin.time.{Duration, monotonic, seconds}
+import dev.turbineserver.turbine.{Lifecycle, router, Router}
 
 // How a check ended: its name, `0` for passed, `1` for failed and `2` for timed out, and the reason
 // it gave, or the limit it passed.
@@ -80,32 +75,25 @@ lineOf(Outcome(name, 0, _)) = s"[+] $name ok\n"
 lineOf(Outcome(name, 1, reason)) = s"[-] $name failed: ${tidy(reason)}\n"
 lineOf(Outcome(name, _, reason)) = s"[-] $name $reason\n"
 
-// The health a server reports: liveness checks, readiness checks and the readiness switch. Made by
-// `health`. It may be shared between threads, any of which may flip readiness.
+// The health a server reports: liveness checks, readiness checks and the lifecycle whose state
+// readiness follows. Made by `health`. It may be shared between threads.
 class Health(
     private val liveChecks: Vector[Check],
     private val readyChecks: Vector[Check],
-    private val flag: Atomic[bool],
+    private val life: Lifecycle,
     val livePath: string,
     val readyPath: string
 ): Sendable
-  // Whether the program has declared itself ready; the checks are asked besides.
-  isReady() -> bool = flag.load()
-
-  // Declares the program ready or not. Not ready answers `503` from the readiness route at once,
-  // without running its checks: what a program does while it starts and once it begins to stop.
-  setReady(ready: bool) = flag.store(ready)
-
   // The liveness answer: `200` where every liveness check passes (none, by default: the process is
   // answering), `503` otherwise. The summary is `ok` or `failed`; `?verbose` lists the checks.
   live(request: ServerRequest) -> Response = summary(request, runAll(liveChecks))
 
-  // The readiness answer: `503` where the program is not ready, else `200` where every readiness
-  // check passes and `503` where one fails or times out. Verbose lists a program not ready as
-  // `[-] ready failed: not ready`.
+  // The readiness answer: `503` unless the lifecycle is ready, without running the checks; else `200`
+  // where every readiness check passes and `503` where one fails or times out. Verbose lists a
+  // lifecycle not ready as `[-] ready failed: draining`, naming its state.
   ready(request: ServerRequest) -> Response
-    if flag.load() then summary(request, runAll(readyChecks))
-    else summary(request, Vector(Outcome("ready", 1, "not ready")))
+    if life.isReady() then summary(request, runAll(readyChecks))
+    else summary(request, Vector(Outcome("ready", 1, s"${life.state()}")))
 
   // A turbine router of the two routes, `GET` at `livePath` and `readyPath` (and so `HEAD`), to
   // mount where the application wants them: `mount("/", h.routes())` serves `/livez` and `/readyz`.
@@ -124,56 +112,16 @@ check(name: string, probe: @sendable () -> Result[unit, string], timeout: Durati
   if timeout.micros <= 0 then fail(s"a check with a timeout of $timeout: it is more than zero")
   Check(checkName(name), probe, timeout)
 
-// Health routes over `checks`, which readiness runs, and `live` checks, which liveness runs. The
-// program starts ready unless `ready` is false. The paths are `/livez` and `/readyz` unless given
+// Health routes for the program `life` runs, over `checks`, which readiness runs once `life` is
+// ready, and `live` checks, which liveness runs. The paths are `/livez` and `/readyz` unless given
 // others; each begins with `/`, else this traps.
 health(
+    life: Lifecycle,
     checks: Vector[Check] = Vector.empty[Check](),
     live: Vector[Check] = Vector.empty[Check](),
-    ready: bool = true,
     livePath: string = "/livez",
     readyPath: string = "/readyz"
 ) -> Health
   if !livePath.startsWith("/") then fail(s"a live path of `$livePath`: it begins with `/`")
   if !readyPath.startsWith("/") then fail(s"a ready path of `$readyPath`: it begins with `/`")
-  Health(live, checks, Atomic(ready), livePath, readyPath)
-
-// Stops `server`, the one `http.serve` answered for a route table's `handle`, the way a load balancer
-// wants: `health`, where given, stops being ready; after `grace`, which lets the balancer see it, the
-// server stops accepting; and the requests in flight are given `deadline` to finish. Answers whether
-// every connection had ended by then; where one has not, it goes on running and the caller decides
-// whether to end the program anyway. A connection idle between two requests is ended at once.
-drain(
-    server: TcpServer,
-    health: Option[Health] = None,
-    deadline: Duration = seconds(30),
-    grace: Duration = Duration.Zero
-) -> bool
-  health match
-    Some(h) -> h.setReady(false)
-    None -> ()
-  if grace.micros > 0 then sleep(grace)
-  server.stop()
-  val ended = Promise[bool]()
-  spawn(() ->
-    server.join()
-    ended.tryComplete(true)
-    ())
-  ended.future.await(deadline).isDefined
-
-// Waits until one of `signals` arrives (`Terminate` and `Interrupt` by default) or the server is
-// stopped by other code, then `drain`s it. Answers whether the drain finished within `deadline`, or
-// the `IoError` of a signal that cannot be watched. While it waits the signals no longer end the
-// program.
-drainOnSignal(
-    server: TcpServer,
-    health: Option[Health] = None,
-    deadline: Duration = seconds(30),
-    grace: Duration = Duration.Zero,
-    signals: Vector[int] = [signal.Terminate, signal.Interrupt]
-) -> Result[bool, IoError]
-  var all = Vector.empty[signal.Watch]()
-  for s in signals
-    all = all :+ signal.watch(s)?
-  while !server.isStopping() && !all.exists(w -> w.take()) do sleep(millis(20))
-  Ok(drain(server, health, deadline, grace))
+  Health(live, checks, life, livePath, readyPath)

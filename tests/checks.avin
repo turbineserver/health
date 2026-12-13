@@ -2,16 +2,19 @@ module tests
 
 // Health answers, without a connection: liveness with no checks and with checks; readiness passing,
 // failing with a reason, timing out, and every check run at once; the plain summary and the
-// `?verbose` one, in the order the checks were given; readiness flipped off and on, and a program
-// started not ready; a reason with line breaks and a long one tidied; the traps of a check's name and
-// timeout and of a path.
+// `?verbose` one, in the order the checks were given; readiness through each state of the lifecycle,
+// the checks asked only while it is ready, and liveness untouched by any; a reason with line breaks
+// and a long one tidied; the traps of a check's name and timeout and of a path.
 import avin.threads.{Atomic, sleep}
 import avin.time.{millis, monotonic, seconds}
-import dev.turbineserver.health.{check, health}
+import dev.turbineserver.health.{check, health, Health}
+import dev.turbineserver.turbine.Lifecycle
 
 @test("liveness and readiness with no checks are ok, at the default paths")
 bare()
-  val h = health()
+  val u = up()
+  defer u.close()
+  val h = health(u.life)
   assertEq(show(h.live(req("/livez"))), "200 ok| Some(no-store)")
   assertEq(show(h.live(req("/livez?verbose"))), "200 ok| Some(no-store)")
   assertEq(show(h.ready(req("/readyz"))), "200 ok| Some(no-store)")
@@ -19,7 +22,10 @@ bare()
 
 @test("readiness with a passing, a failing and a timing-out check fails, listed under `?verbose` only")
 mixedOutcomes()
+  val u = up()
+  defer u.close()
   val h = health(
+    u.life,
     [
       passes("db"),
       check("cache", () -> Err("connection refused")),
@@ -36,23 +42,30 @@ mixedOutcomes()
 
 @test("every check passing answers 200, listed in the order given")
 allPass()
+  val u = up()
+  defer u.close()
   assertEq(
-    show(health([passes("a"), passes("b")]).ready(req("/readyz?verbose"))),
+    show(health(u.life, [passes("a"), passes("b")]).ready(req("/readyz?verbose"))),
     "200 [+] a ok|[+] b ok|ok| Some(no-store)"
   )
 
 @test("liveness checks are separate from readiness checks")
 split()
-  val h = health([check("dep", () -> Err("down"))], live = [passes("loop")])
+  val u = up()
+  defer u.close()
+  val h = health(u.life, [check("dep", () -> Err("down"))], live = [passes("loop")])
   assertEq(show(h.live(req("/livez?verbose"))), "200 [+] loop ok|ok| Some(no-store)")
   assertEq(show(h.ready(req("/readyz"))), "503 failed| Some(no-store)")
-  val deadLive = health(live = [check("loop", () -> Err("stuck"))])
+  val deadLive = health(u.life, live = [check("loop", () -> Err("stuck"))])
   assertEq(show(deadLive.live(req("/livez"))), "503 failed| Some(no-store)")
   assertEq(show(deadLive.ready(req("/readyz"))), "200 ok| Some(no-store)")
 
 @test("the checks run at once: three of 300 ms take well under their sum")
 atOnce()
+  val u = up()
+  defer u.close()
   val naps = health(
+    u.life,
     [1, 2, 3].map(i ->
       check(s"nap$i", () ->
         sleep(millis(300))
@@ -66,7 +79,10 @@ atOnce()
 
 @test("each check has a timeout of its own: the slow one is reported, the quick one is not")
 ownTimeouts()
+  val u = up()
+  defer u.close()
   val mixed = health(
+    u.life,
     [
       check("quick", () -> Ok(()), timeout = millis(30)),
       check("late", () ->
@@ -83,37 +99,90 @@ ownTimeouts()
 
 @test("the probes run on each request, and see the world as it is then")
 probesEachTime()
-  val up = Atomic(false)
-  val flip = health([check("flag", () -> if up.load() then Ok(()) else Err("not yet"))])
+  val u = up()
+  defer u.close()
+  val upFlag = Atomic(false)
+  val flip = health(u.life, [check("flag", () -> if upFlag.load() then Ok(()) else Err("not yet"))])
   assertEq(show(flip.ready(req("/readyz"))), "503 failed| Some(no-store)")
-  up.store(true)
+  upFlag.store(true)
   assertEq(show(flip.ready(req("/readyz"))), "200 ok| Some(no-store)")
 
-@test("readiness flipped off answers 503 without asking the checks, and liveness is untouched")
-switched()
-  val asked = Atomic(0)
-  val sw = health([check("count", () ->
+// A health over `life` with a check that counts the times it is asked.
+counting(life: Lifecycle, asked: Atomic[int]) -> Health =
+  health(life, [check("count", () ->
     asked.add(1)
     Ok(()))])
-  assert(sw.isReady())
-  assertEq(show(sw.ready(req("/readyz"))), "200 ok| Some(no-store)")
-  sw.setReady(false)
-  assert(!sw.isReady())
-  assertEq(show(sw.ready(req("/readyz"))), "503 failed| Some(no-store)")
-  assertEq(show(sw.ready(req("/readyz?verbose"))), "503 [-] ready failed: not ready|failed| Some(no-store)")
-  assertEq(asked.load(), 1)
-  assertEq(show(sw.live(req("/livez"))), "200 ok| Some(no-store)")
-  sw.setReady(true)
-  assertEq(show(sw.ready(req("/readyz"))), "200 ok| Some(no-store)")
-  assertEq(asked.load(), 2)
 
-@test("a program started not ready answers 503 from readiness")
-startsNotReady()
-  assertEq(show(health(ready = false).ready(req("/readyz"))), "503 failed| Some(no-store)")
+@test("a lifecycle still starting answers 503 without asking the checks, naming its state")
+starting()
+  val asked = Atomic(0)
+  val h = counting(idle(), asked)
+  assertEq(show(h.ready(req("/readyz"))), "503 failed| Some(no-store)")
+  assertEq(show(h.ready(req("/readyz?verbose"))), "503 [-] ready failed: starting|failed| Some(no-store)")
+  assertEq(asked.load(), 0)
+  assertEq(show(h.live(req("/livez"))), "200 ok| Some(no-store)")
+
+@test("a ready lifecycle runs the checks")
+readyRuns()
+  val u = up()
+  defer u.close()
+  val asked = Atomic(0)
+  val h = counting(u.life, asked)
+  assertEq(show(h.ready(req("/readyz?verbose"))), "200 [+] count ok|ok| Some(no-store)")
+  assertEq(asked.load(), 1)
+
+@test("a failing check while the lifecycle is ready answers 503 with its reason, not the state")
+failingWhileReady()
+  val u = up()
+  defer u.close()
+  val h = health(u.life, [check("db", () -> Err("down"))])
+  assertEq(show(h.ready(req("/readyz?verbose"))), "503 [-] db failed: down|failed| Some(no-store)")
+
+@test("a draining lifecycle answers 503 without asking the checks, naming the state; liveness is untouched")
+draining()
+  val u = up(grace = millis(600))
+  val asked = Atomic(0)
+  val h = counting(u.life, asked)
+  u.drain()
+  assertEq(show(h.ready(req("/readyz"))), "503 failed| Some(no-store)")
+  assertEq(show(h.ready(req("/readyz?verbose"))), "503 [-] ready failed: draining|failed| Some(no-store)")
+  assertEq(asked.load(), 0)
+  assertEq(show(h.live(req("/livez?verbose"))), "200 ok| Some(no-store)")
+  assert(u.close())
+
+@test("a stopped lifecycle answers 503 naming the state, and liveness is untouched")
+stopped()
+  val u = up()
+  val h = counting(u.life, Atomic(0))
+  assert(u.close())
+  assertEq(show(h.ready(req("/readyz?verbose"))), "503 [-] ready failed: stopped|failed| Some(no-store)")
+  assertEq(show(h.live(req("/livez"))), "200 ok| Some(no-store)")
+
+@test("readiness follows the lifecycle through every state, asking the checks only while it is ready")
+everyState()
+  val asked = Atomic(0)
+  val u = up(grace = millis(600))
+  val h = counting(u.life, asked)
+  val seen = Vector(
+    show(h.ready(req("/readyz"))),
+    s"${u.life.state()}"
+  )
+  u.drain()
+  val drained = show(h.ready(req("/readyz")))
+  assert(u.close())
+  assertEq(seen, ["200 ok| Some(no-store)", "ready"])
+  assertEq(drained, "503 failed| Some(no-store)")
+  assertEq(show(h.ready(req("/readyz"))), "503 failed| Some(no-store)")
+  assertEq(asked.load(), 1)
 
 @test("a reason is one line and at most 200 characters")
 tidied()
-  val wordy = health([check("w", () -> Err("line one\nline two\r\nthree")), check("v", () -> Err("x".repeat(500)))])
+  val u = up()
+  defer u.close()
+  val wordy = health(
+    u.life,
+    [check("w", () -> Err("line one\nline two\r\nthree")), check("v", () -> Err("x".repeat(500)))]
+  )
   val lines = wordy.ready(req("/readyz?verbose")).text.split("\n")
   assertEq(lines.length, 4)
   assertEq(lines(0), "[-] w failed: line one line two  three")
@@ -121,15 +190,15 @@ tidied()
 
 @test("custom paths beginning with `/` are taken")
 customPaths()
-  assertEq(health(livePath = "/alive", readyPath = "/up").livePath, "/alive")
+  assertEq(health(idle(), livePath = "/alive", readyPath = "/up").livePath, "/alive")
 
 @test(should_trap: "a ready path of `ready`: it begins with `/`")
 readyPathTrap()
-  _ = health(readyPath = "ready")
+  _ = health(idle(), readyPath = "ready")
 
 @test(should_trap: "a live path of `alive`: it begins with `/`")
 livePathTrap()
-  _ = health(livePath = "alive")
+  _ = health(idle(), livePath = "alive")
 
 @test(should_trap: "a check named \"\": a name is at least one character")
 emptyNameTrap()

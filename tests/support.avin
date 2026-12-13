@@ -4,10 +4,13 @@ module tests
 // `Cache-Control`, a check that passes, a route table compiled from a router, and the line a client
 // shows for a served answer.
 import avin.io.IoError
+import avin.net.TcpServer
 import avin.net.http
 import avin.net.http.{Response, ServerRequest}
+import avin.threads.{sleep, spawn, Thread}
+import avin.time.{millis, Duration}
 import dev.turbineserver.health.{check, Check}
-import dev.turbineserver.turbine.{Router, RouteTable}
+import dev.turbineserver.turbine.{lifecycle, Lifecycle, router, Router, RouteTable}
 
 // A `GET` for `target`.
 req(target: string) -> ServerRequest = ServerRequest("GET", target)
@@ -27,6 +30,32 @@ compiled(r: Router) -> RouteTable = r.compile() match
 ok[T](r: Result[T, IoError]) -> T = r match
   Ok(v) -> v
   Err(e) -> fail(e.message)
+
+// A lifecycle serving an empty table on an ephemeral port in a thread of its own, ready once this is
+// made; `close` asks it to stop, if it is not already stopping, and waits for the run to end.
+class Up(val life: Lifecycle, private val running: Thread[bool])
+  // Asks it to stop and waits until it is no longer ready: the run notices the request within a few
+  // milliseconds.
+  drain()
+    life.requestStop()
+    while life.isReady() do sleep(millis(2))
+
+  close() -> bool
+    if life.isReady() then life.requestStop()
+    running.join()
+
+// A lifecycle with the given `grace`, no signals watched and no ending of the program by a second
+// request, not started: it is `Starting`.
+idle(grace: Duration = Duration.Zero) -> Lifecycle = lifecycle(signals = [], grace = grace, onForce = _ -> ())
+
+// A lifecycle served by `listen` in a thread of its own, answering once it is ready.
+upOn(life: Lifecycle, listen: @sendable () -> Result[TcpServer, IoError]) -> Up
+  val running = spawn(() -> !life.run(listen).isErr)
+  while !life.isReady() do sleep(millis(5))
+  Up(life, running)
+
+// A ready lifecycle serving an empty table.
+up(grace: Duration = Duration.Zero) -> Up = upOn(idle(grace), () -> compiled(router()).serve("127.0.0.1", 0))
 
 // A served answer's status and trimmed body, or `refused` where none came.
 describe(r: Result[Response, http.HttpError]) -> string = r match

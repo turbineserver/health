@@ -1,12 +1,10 @@
 # health
 
-Health routes and a graceful drain for [turbine](https://github.com/turbineserver/turbine). A
-`Health` answers the two questions a supervisor or a load balancer asks of a server: whether it is
-alive (`GET /livez`) and whether it will take traffic (`GET /readyz`). Each answer is built from
-named checks, run at once and each within a time of its own. Readiness is also a switch the
-application flips: off while it starts, off again once it begins to stop. `drainOnSignal` stops a
-server in the order a load balancer needs: not ready first, then no new connections, then the
-requests in flight finish, within a deadline.
+Health routes for [turbine](https://github.com/turbineserver/turbine). A `Health` answers the two
+questions a supervisor or a load balancer asks of a server: whether it is alive (`GET /livez`) and
+whether it will take traffic (`GET /readyz`). Each answer is built from named checks, run at once
+and each within a time of its own. Readiness follows the application's turbine `Lifecycle`: not
+ready while its services start, ready while it serves, not ready again as soon as it begins to drain.
 
 ```hocon
 dependencies {
@@ -16,39 +14,41 @@ dependencies {
 
 ## Using it
 
-`health(…)` makes a `Health` from its checks; `routes()` is a turbine `Router` of its two routes,
-mounted like any other:
+`health(life, …)` makes a `Health` from the application's lifecycle and its checks; `routes()` is a
+turbine `Router` of its two routes, mounted like any other. The lifecycle is a required parameter:
+readiness has no meaning without the lifecycle whose state it reports.
 
 ```avin
-import avin.net.http
 import avin.net.http.{Response, ServerRequest}
 import avin.time.seconds
-import dev.turbineserver.health.{check, drainOnSignal, health}
-import dev.turbineserver.turbine.{get, mount, router}
+import dev.turbineserver.health.{check, health, Health}
+import dev.turbineserver.turbine.{get, lifecycle, mount, router, Router}
 
 items(r: ServerRequest) -> Response = Response.text(200, "the items")
 
 pingDatabase() -> Result[unit, string] = Ok(())
 
-val ops = health([check("db", () -> pingDatabase(), timeout = seconds(1))], ready = false)
-
-val app = router
+routes(ops: Health) -> Router = router
   get("/items", items)
   mount("/", ops.routes())
 
 main()
-  val table = app.compile().ok.get
-  val server = http.serve("127.0.0.1", 8080, table.handle).ok.get
-  ops.setReady(true)
-  _ = drainOnSignal(server, Some(ops), grace = seconds(5))
+  val life = lifecycle(grace = seconds(5))
+  val ops = health(life, [check("db", () -> pingDatabase(), timeout = seconds(1))])
+  val table = routes(ops).compile().ok.get
+  life.serve(table, "0.0.0.0", 8080) match
+    Ok(_) -> ()
+    Err(e) -> eprintln(e.message)
 ```
 
-Here the server starts not ready, so `/readyz` answers `503` until `setReady(true)`; from then on it
-asks `db` on each request and answers `200 ok`, or `503 failed` where the probe answers `Err` or takes
-more than a second. `/livez` has no checks and answers `200 ok` while the process answers at all. On
-`SIGTERM` or `SIGINT`, `/readyz` turns `503` at once, the server goes on accepting for the five
-seconds' grace so the balancer sees it, then stops accepting, and the requests in flight are given
-thirty seconds to finish.
+While the lifecycle starts, `/readyz` answers `503`; once the server listens it asks `db` on each
+request and answers `200 ok`, or `503 failed` where the probe answers `Err` or takes more than a
+second. `/livez` has no checks and answers `200 ok` while the process answers at all, whatever state
+the lifecycle is in. On `SIGTERM` or `SIGINT` the lifecycle drains: `/readyz` turns `503` at once
+without asking `db`, the server goes on accepting for the five seconds' grace so the balancer sees
+it, and the requests in flight finish before the services stop. The drain itself, its deadline and
+how a second signal forces the end are the lifecycle's; they are described in turbine's README under
+"Lifecycle".
 
 As a builder, the same router is `router().get("/items", items).mount("/", ops.routes())`. Mounted
 under a prefix, `mount("/health", ops.routes())`, the routes are `/health/livez` and
@@ -67,18 +67,19 @@ given:
 failed
 ```
 
-A failure's reason is put on one line and cut at 200 characters. Readiness switched off answers `503`
-without running its checks, listed as `[-] ready failed: not ready`.
+A failure's reason is put on one line and cut at 200 characters. A lifecycle that is not ready
+(`starting`, `draining` or `stopped`) answers `503` without running the checks, listed as
+`[-] ready failed: draining`, naming its state.
 
 ## The options
 
-`health(...)` takes these, each with a default:
+`health(...)` takes these, each but the first with a default:
 
 | Option | Default | Meaning |
 |---|---|---|
-| `checks` | `[]` | The checks readiness runs. |
+| `life` | required | The `Lifecycle` readiness follows. |
+| `checks` | `[]` | The checks readiness runs, while the lifecycle is ready. |
 | `live` | `[]` | The checks liveness runs; none means the process answering is alive. |
-| `ready` | `true` | Whether the program starts ready. |
 | `livePath` | `"/livez"` | The liveness route's pattern, relative to where the router is mounted. |
 | `readyPath` | `"/readyz"` | The readiness route's pattern. |
 
@@ -88,22 +89,10 @@ route is asked; one still running at `timeout` is reported as timed out and left
 An empty name, a name holding a control character, or a timeout of zero or less traps. A probe that
 traps stops the program, as any thread's trap does, so it answers its failures as `Err`.
 
-A `Health` may be shared between threads: `setReady(bool)` flips readiness, `isReady()` reads it,
-and `live(request)` and `ready(request)` are the two handlers, for an application that wants to
-declare the routes itself.
-
-## Draining
-
-`drain(server, health = None, deadline = seconds(30), grace = Duration.Zero)` stops the server
-`http.serve` answered: `health`, where given, stops being ready; after `grace` the server stops
-accepting; and the requests in flight are given `deadline` to finish. It answers whether every
-connection had ended by then; one that has not goes on running, and the caller decides whether to end
-the program anyway. A connection idle between two requests is ended at once.
-
-`drainOnSignal(server, health, deadline, grace, signals = [signal.Terminate, signal.Interrupt])`
-waits until one of `signals` arrives, or the server is stopped by other code, then drains it. While
-it waits the signals no longer end the program. It answers `Err` with the `IoError` of a signal that
-cannot be watched, leaving the server as it was.
+A `Health` may be shared between threads: `live(request)` and `ready(request)` are the two handlers,
+for an application that wants to declare the routes itself. Readiness is read from the lifecycle on
+each request; stopping a server, draining it and the signals that begin the drain are the
+lifecycle's (turbine's README, "Lifecycle").
 
 ## Where it applies
 

@@ -6,6 +6,7 @@ module tests
 // the table serves; and requests through a server.
 import avin.net.http
 import avin.net.http.{Request, Response, ServerRequest}
+import avin.time.millis
 import dev.turbineserver.health.{check, health, Health}
 import dev.turbineserver.turbine.{get, mount, router, Router, RouteTable, Middleware, use}
 
@@ -19,7 +20,8 @@ builtApp(h: Health) -> Router = router().get("/", _ -> Response.text(200, "home"
 
 // What the table of an app with `h`'s routes at `/` answers.
 rootAnswers(app: (Health) -> Router)
-  val h = health([passes("db")])
+  val u = up(grace = millis(600))
+  val h = health(u.life, [passes("db")])
   val table = compiled(app(h))
   assertEq(show(table.handle(req("/livez"))), "200 ok| Some(no-store)")
   assertEq(show(table.handle(req("/readyz?verbose"))), "200 [+] db ok|ok| Some(no-store)")
@@ -29,9 +31,10 @@ rootAnswers(app: (Health) -> Router)
   assertEq(posted.status, 405)
   assert(posted.header("Allow").isDefined)
   assertEq(table.handle(req("/healthz")).status, 404)
-  h.setReady(false)
+  u.drain()
   assertEq(show(table.handle(req("/readyz"))), "503 failed| Some(no-store)")
   assertEq(show(table.handle(req("/livez"))), "200 ok| Some(no-store)")
+  assert(u.close())
 
 @test("the routes mounted at `/` answer through the table, in the block form")
 blockRoot()
@@ -44,13 +47,15 @@ builtRoot()
 @test("the block form and the builder form list the same routes")
 sameEndpoints()
   val listing = (t: RouteTable) -> t.endpoints.map(e -> s"${e.method} ${e.pattern}")
-  val block = compiled(blockApp(health()))
+  val block = compiled(blockApp(health(idle())))
   assertEq(listing(block), ["GET /", "GET /livez", "GET /readyz"])
-  assertEq(listing(compiled(builtApp(health()))), listing(block))
+  assertEq(listing(compiled(builtApp(health(idle())))), listing(block))
 
 @test("the routes mounted under a prefix answer there and not at the root, in both forms")
 underPrefix()
-  val h = health(live = [passes("loop")])
+  val u = up()
+  defer u.close()
+  val h = health(u.life, live = [passes("loop")])
   val block = router
     mount("/health", h.routes())
   val built = router().mount("/health", h.routes())
@@ -61,7 +66,9 @@ underPrefix()
 
 @test("custom paths are the routes' patterns, and the defaults are then not served")
 customPatterns()
-  val moved = health([passes("a")], livePath = "/healthz", readyPath = "/ready")
+  val u = up()
+  defer u.close()
+  val moved = health(u.life, [passes("a")], livePath = "/healthz", readyPath = "/ready")
   val table = compiled(router().mount("/", moved.routes()))
   assertEq(show(table.handle(req("/healthz"))), "200 ok| Some(no-store)")
   assertEq(show(table.handle(req("/ready"))), "200 ok| Some(no-store)")
@@ -70,7 +77,9 @@ customPatterns()
 @test("a parent's middleware covers the health routes")
 coveredByParent()
   val traced: Middleware = h -> r -> h(r).withHeader("X-Traced", "yes")
-  val h = health()
+  val u = up()
+  defer u.close()
+  val h = health(u.life)
   val app = router
     use(traced)
     mount("/ops", h.routes())
@@ -79,12 +88,15 @@ coveredByParent()
 
 @test("a failing readiness check answers 503 through the table")
 failingThroughTable()
-  val h = health([check("db", () -> Err("down"))])
+  val u = up()
+  defer u.close()
+  val h = health(u.life, [check("db", () -> Err("down"))])
   assertEq(show(compiled(blockApp(h)).handle(req("/readyz?verbose"))), "503 [-] db failed: down|failed| Some(no-store)")
 
-@test("through a server: liveness, readiness, readiness flipped off, and a method not allowed")
+@test("through a server: liveness, readiness, readiness once draining, and a method not allowed")
 throughServer()
-  val h = health([passes("db")])
+  val u = up(grace = millis(600))
+  val h = health(u.life, [passes("db")])
   val server = http.serve("127.0.0.1", 0, compiled(blockApp(h)).handle).ok.get
   defer server.shutdown()
   val base = s"http://127.0.0.1:${server.port()}"
@@ -94,6 +106,8 @@ throughServer()
     s"${ready.status} ${ready.text.replace("\n", "|")} ${ready.header("Cache-Control")}",
     "200 [+] db ok|ok| Some(no-store)"
   )
-  h.setReady(false)
+  u.drain()
   assertEq(describe(http.get(base + "/readyz")), "503 failed")
+  assertEq(describe(http.get(base + "/livez")), "200 ok")
   assertEq(http.send(Request("POST", base + "/livez")).ok.get.status, 405)
+  assert(u.close())

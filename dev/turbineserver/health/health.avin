@@ -32,7 +32,7 @@ class Check(
 ): Sendable
   // Starts the probe on a thread of its own and answers a handle to wait for it by; `Health` runs
   // checks by it.
-  start() -> Running
+  private start() -> Running
     val done = Promise[Outcome]()
     val n = name
     val p = probe

@@ -1,4 +1,4 @@
-package { name = "health", version = "0.0.1", description = "Health routes and a graceful drain for turbine: a router of liveness and readiness routes built from named checks, a readiness switch the application flips, and a drain that stops a server in the order a load balancer needs" }
+package { name = "health", version = "0.0.2", description = "Health routes and a graceful drain for turbine: a router of liveness and readiness routes built from named checks, a readiness switch the application flips, and a drain that stops a server in the order a load balancer needs" }
 
 dependencies {
   turbine { git = "github.com/turbineserver/turbine", version = "0.0.5" }

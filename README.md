@@ -8,7 +8,7 @@ ready while its services start, ready while it serves, not ready again as soon a
 
 ```hocon
 dependencies {
-  health { git = "github.com/turbineserver/health", version = "0.0.3" }
+  health { git = "github.com/turbineserver/health", version = "0.0.4" }
 }
 ```
 

@@ -22,10 +22,16 @@ readmeRoutes(ops: Health) -> Router = router
   get("/items", readmeItems)
   mount("/", ops.routes())
 
-readmeBuiltRoutes(ops: Health) -> Router = router().get("/items", readmeItems).mount("/", ops.routes())
+readmeBuiltRoutes(ops: Health) -> Router = router().get(
+  "/items",
+  readmeItems,
+).mount("/", ops.routes())
 
 // The README's health, as its example makes it over `life`.
-readmeOps(life: Lifecycle) -> Health = health(life, [check("db", () -> readmePingDatabase(), timeout = seconds(1))])
+readmeOps(life: Lifecycle) -> Health = health(
+  life,
+  [check("db", () -> readmePingDatabase(), timeout = seconds(1))],
+)
 
 // The README's claims about the example, against `table`, while its lifecycle is not ready and while it is.
 readmeAnswers(table: RouteTable, ready: bool)
@@ -60,7 +66,7 @@ readmeMain()
     Err(e) -> Err(e)
   val base = () -> s"http://127.0.0.1:${held.load().get.port()}"
   val client = spawn(() ->
-    while !life.isReady() do sleep(millis(5))
+    while not life.isReady() do sleep(millis(5))
     val before = describe(http.get(base() + "/readyz"))
     _ = process.signal(process.pid(), signal.Terminate)
     sleep(millis(150))
@@ -72,7 +78,9 @@ readmeMain()
   assert(ended.ok.get.drained)
   assertEq(describe(http.get(base() + "/items")), "refused")
 
-@test("the README's prefix: mounted under `/health`, the routes are `/health/livez` and `/health/readyz`")
+@test(
+  "the README's prefix: mounted under `/health`, the routes are `/health/livez` and `/health/readyz`"
+)
 readmePrefix()
   val ops = readmeOps(idle())
   val table = compiled(router().mount("/health", ops.routes()))
@@ -95,12 +103,21 @@ readmeVerbose()
     ]
   )
   val answer = h.ready(req("/readyz?verbose"))
-  assertEq(answer.text, "[+] db ok\n[-] cache failed: connection refused\n[-] search timed out after 1000ms\nfailed\n")
-  assertEq(s"${answer.status} ${answer.header("Content-Type")}".startsWith("503 Some(text/plain"), true)
+  assertEq(
+    answer.text,
+    "[+] db ok\n[-] cache failed: connection refused\n[-] search timed out after 1000ms\nfailed\n",
+  )
+  assertEq(
+    s"${answer.status} ${answer.header("Content-Type")}".startsWith("503 Some(text/plain"),
+    true,
+  )
 
 @test("the README's state line: a lifecycle not ready is listed by its state")
 readmeStateLine()
-  assertEq(readmeOps(idle()).ready(req("/readyz?verbose")).text, "[-] ready failed: starting\nfailed\n")
+  assertEq(
+    readmeOps(idle()).ready(req("/readyz?verbose")).text,
+    "[-] ready failed: starting\nfailed\n",
+  )
 
 @test("the README's handlers: `live` and `ready` declared as routes by the application itself")
 readmeHandlers()

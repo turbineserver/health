@@ -20,7 +20,9 @@ bare()
   assertEq(show(h.ready(req("/readyz"))), "200 ok| Some(no-store)")
   assertEq(h.livePath + " " + h.readyPath, "/livez /readyz")
 
-@test("readiness with a passing, a failing and a timing-out check fails, listed under `?verbose` only")
+@test(
+  "readiness with a passing, a failing and a timing-out check fails, listed under `?verbose` only"
+)
 mixedOutcomes()
   val u = up()
   defer u.close()
@@ -46,7 +48,7 @@ allPass()
   defer u.close()
   assertEq(
     show(health(u.life, [passes("a"), passes("b")]).ready(req("/readyz?verbose"))),
-    "200 [+] a ok|[+] b ok|ok| Some(no-store)"
+    "200 [+] a ok|[+] b ok|ok| Some(no-store)",
   )
 
 @test("liveness checks are separate from readiness checks")
@@ -93,7 +95,7 @@ ownTimeouts()
   val t0 = monotonic().micros
   assertEq(
     show(mixed.ready(req("/readyz?verbose"))),
-    "503 [+] quick ok|[-] late timed out after 30ms|failed| Some(no-store)"
+    "503 [+] quick ok|[-] late timed out after 30ms|failed| Some(no-store)",
   )
   assert((monotonic().micros - t0) / 1000 < 250)
 
@@ -118,7 +120,10 @@ starting()
   val asked = Atomic(0)
   val h = counting(idle(), asked)
   assertEq(show(h.ready(req("/readyz"))), "503 failed| Some(no-store)")
-  assertEq(show(h.ready(req("/readyz?verbose"))), "503 [-] ready failed: starting|failed| Some(no-store)")
+  assertEq(
+    show(h.ready(req("/readyz?verbose"))),
+    "503 [-] ready failed: starting|failed| Some(no-store)",
+  )
   assertEq(asked.load(), 0)
   assertEq(show(h.live(req("/livez"))), "200 ok| Some(no-store)")
 
@@ -138,14 +143,19 @@ failingWhileReady()
   val h = health(u.life, [check("db", () -> Err("down"))])
   assertEq(show(h.ready(req("/readyz?verbose"))), "503 [-] db failed: down|failed| Some(no-store)")
 
-@test("a draining lifecycle answers 503 without asking the checks, naming the state; liveness is untouched")
+@test(
+  "a draining lifecycle answers 503 without asking the checks, naming the state; liveness is untouched"
+)
 draining()
   val u = up(grace = millis(600))
   val asked = Atomic(0)
   val h = counting(u.life, asked)
   u.drain()
   assertEq(show(h.ready(req("/readyz"))), "503 failed| Some(no-store)")
-  assertEq(show(h.ready(req("/readyz?verbose"))), "503 [-] ready failed: draining|failed| Some(no-store)")
+  assertEq(
+    show(h.ready(req("/readyz?verbose"))),
+    "503 [-] ready failed: draining|failed| Some(no-store)",
+  )
   assertEq(asked.load(), 0)
   assertEq(show(h.live(req("/livez?verbose"))), "200 ok| Some(no-store)")
   assert(u.close())
@@ -155,17 +165,22 @@ stopped()
   val u = up()
   val h = counting(u.life, Atomic(0))
   assert(u.close())
-  assertEq(show(h.ready(req("/readyz?verbose"))), "503 [-] ready failed: stopped|failed| Some(no-store)")
+  assertEq(
+    show(h.ready(req("/readyz?verbose"))),
+    "503 [-] ready failed: stopped|failed| Some(no-store)",
+  )
   assertEq(show(h.live(req("/livez"))), "200 ok| Some(no-store)")
 
-@test("readiness follows the lifecycle through every state, asking the checks only while it is ready")
+@test(
+  "readiness follows the lifecycle through every state, asking the checks only while it is ready"
+)
 everyState()
   val asked = Atomic(0)
   val u = up(grace = millis(600))
   val h = counting(u.life, asked)
   val seen = Vector(
     show(h.ready(req("/readyz"))),
-    s"${u.life.state()}"
+    s"${u.life.state()}",
   )
   u.drain()
   val drained = show(h.ready(req("/readyz")))
@@ -181,7 +196,7 @@ tidied()
   defer u.close()
   val wordy = health(
     u.life,
-    [check("w", () -> Err("line one\nline two\r\nthree")), check("v", () -> Err("x".repeat(500)))]
+    [check("w", () -> Err("line one\nline two\r\nthree")), check("v", () -> Err("x".repeat(500)))],
   )
   val lines = wordy.ready(req("/readyz?verbose")).text.split("\n")
   assertEq(lines.length, 4)

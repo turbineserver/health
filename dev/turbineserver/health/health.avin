@@ -23,7 +23,7 @@ private data Outcome(name: string, state: int, reason: string)
 class Check(
     val name: string,
     private val probe: @sendable () -> Result[unit, string],
-    val timeout: Duration = seconds(2)
+    val timeout: Duration = seconds(2),
 ): Sendable
   // Starts the probe on a thread of its own and answers a handle to wait for it by; `Health` runs
   // checks by it.
@@ -44,7 +44,7 @@ private class Running(
     private val name: string,
     private val limit: Duration,
     private val began: long,
-    private val done: Promise[Outcome]
+    private val done: Promise[Outcome],
 )
   finish() -> Outcome
     val left = limit.micros - (monotonic().micros - began)
@@ -66,7 +66,9 @@ private tidy(reason: string) -> string
 // A check for the summary's lines: a name is one line of printable characters.
 private checkName(name: string) -> string
   if name.isEmpty then fail("a check named \"\": a name is at least one character")
-  if name.exists(c -> c < ' ' || c == '\u{7f}') then fail("a check's name holds a control character")
+  if name.exists(c -> c < ' ' or c == '\u{7f}') then fail(
+    "a check's name holds a control character"
+  )
   name
 
 // The summary's line for one outcome.
@@ -82,7 +84,7 @@ class Health(
     private val readyChecks: Vector[Check],
     private val life: Lifecycle,
     val livePath: string,
-    val readyPath: string
+    val readyPath: string,
 ): Sendable
   // The liveness answer: `200` where every liveness check passes (none, by default: the process is
   // answering), `503` otherwise. The summary is `ok` or `failed`; `?verbose` lists the checks.
@@ -108,7 +110,11 @@ class Health(
 
 // A check named `name` that asks `probe` within `timeout`. A `name` that is empty or holds a control
 // character, or a `timeout` of zero or less, traps.
-check(name: string, probe: @sendable () -> Result[unit, string], timeout: Duration = seconds(2)) -> Check
+check(
+    name: string,
+    probe: @sendable () -> Result[unit, string],
+    timeout: Duration = seconds(2),
+) -> Check
   if timeout.micros <= 0 then fail(s"a check with a timeout of $timeout: it is more than zero")
   Check(checkName(name), probe, timeout)
 
@@ -120,8 +126,8 @@ health(
     checks: Vector[Check] = Vector.empty[Check](),
     live: Vector[Check] = Vector.empty[Check](),
     livePath: string = "/livez",
-    readyPath: string = "/readyz"
+    readyPath: string = "/readyz",
 ) -> Health
-  if !livePath.startsWith("/") then fail(s"a live path of `$livePath`: it begins with `/`")
-  if !readyPath.startsWith("/") then fail(s"a ready path of `$readyPath`: it begins with `/`")
+  if not livePath.startsWith("/") then fail(s"a live path of `$livePath`: it begins with `/`")
+  if not readyPath.startsWith("/") then fail(s"a ready path of `$readyPath`: it begins with `/`")
   Health(live, checks, life, livePath, readyPath)

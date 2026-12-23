@@ -16,7 +16,10 @@ blockApp(h: Health) -> Router = router
   mount("/", h.routes())
 
 // The same app, built.
-builtApp(h: Health) -> Router = router().get("/", _ -> Response.text(200, "home")).mount("/", h.routes())
+builtApp(h: Health) -> Router = router().get(
+  "/",
+  _ -> Response.text(200, "home"),
+).mount("/", h.routes())
 
 // What the table of an app with `h`'s routes at `/` answers.
 rootAnswers(app: (Health) -> Router)
@@ -91,7 +94,10 @@ failingThroughTable()
   val u = up()
   defer u.close()
   val h = health(u.life, [check("db", () -> Err("down"))])
-  assertEq(show(compiled(blockApp(h)).handle(req("/readyz?verbose"))), "503 [-] db failed: down|failed| Some(no-store)")
+  assertEq(
+    show(compiled(blockApp(h)).handle(req("/readyz?verbose"))),
+    "503 [-] db failed: down|failed| Some(no-store)",
+  )
 
 @test("through a server: liveness, readiness, readiness once draining, and a method not allowed")
 throughServer()
@@ -104,7 +110,7 @@ throughServer()
   val ready = http.get(base + "/readyz?verbose").ok.get
   assertEq(
     s"${ready.status} ${ready.text.replace("\n", "|")} ${ready.header("Cache-Control")}",
-    "200 [+] db ok|ok| Some(no-store)"
+    "200 [+] db ok|ok| Some(no-store)",
   )
   u.drain()
   assertEq(describe(http.get(base + "/readyz")), "503 failed")

@@ -16,9 +16,8 @@ import dev.turbineserver.turbine.{lifecycle, Lifecycle, router, Router, RouteTab
 req(target: string) -> ServerRequest = ServerRequest("GET", target)
 
 // The status of `r`, its body with each line break shown as `|`, and its `Cache-Control`.
-show(
-    r: Response
-) -> string = s"${r.status} ${r.text.replace("\n", "|")} ${r.header("Cache-Control")}"
+show(r: Response) -> string =
+  s"${r.status} ${r.text.replace("\n", "|")} ${r.header("Cache-Control")}"
 
 // A check named `name` that always passes.
 passes(name: string) -> Check = check(name, () -> Ok(()))
@@ -48,11 +47,8 @@ class Up(val life: Lifecycle, private val running: Thread[bool])
 
 // A lifecycle with the given `grace`, no signals watched and no ending of the program by a second
 // request, not started: it is `Starting`.
-idle(grace: Duration = Duration.Zero) -> Lifecycle = lifecycle(
-  signals = [],
-  grace = grace,
-  onForce = _ -> (),
-)
+idle(grace: Duration = Duration.Zero) -> Lifecycle =
+  lifecycle(signals = [], grace = grace, onForce = _ -> ())
 
 // A lifecycle served by `listen` in a thread of its own, answering once it is ready.
 upOn(life: Lifecycle, listen: @sendable () -> Result[TcpServer, IoError]) -> Up
@@ -61,10 +57,8 @@ upOn(life: Lifecycle, listen: @sendable () -> Result[TcpServer, IoError]) -> Up
   Up(life, running)
 
 // A ready lifecycle serving an empty table.
-up(grace: Duration = Duration.Zero) -> Up = upOn(
-  idle(grace),
-  () -> compiled(router()).serve("127.0.0.1", 0),
-)
+up(grace: Duration = Duration.Zero) -> Up =
+  upOn(idle(grace), () -> compiled(router()).serve("127.0.0.1", 0))
 
 // A served answer's status and trimmed body, or `refused` where none came.
 describe(r: Result[Response, http.HttpError]) -> string = r match

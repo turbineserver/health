@@ -22,16 +22,12 @@ readmeRoutes(ops: Health) -> Router = router
   get("/items", readmeItems)
   mount("/", ops.routes())
 
-readmeBuiltRoutes(ops: Health) -> Router = router().get(
-  "/items",
-  readmeItems,
-).mount("/", ops.routes())
+readmeBuiltRoutes(ops: Health) -> Router =
+  router().get("/items", readmeItems).mount("/", ops.routes())
 
 // The README's health, as its example makes it over `life`.
-readmeOps(life: Lifecycle) -> Health = health(
-  life,
-  [check("db", () -> readmePingDatabase(), timeout = seconds(1))],
-)
+readmeOps(life: Lifecycle) -> Health =
+  health(life, [check("db", () -> readmePingDatabase(), timeout = seconds(1))])
 
 // The README's claims about the example, against `table`, while its lifecycle is not ready and while it is.
 readmeAnswers(table: RouteTable, ready: bool)
@@ -44,9 +40,7 @@ readmeAnswers(table: RouteTable, ready: bool)
   assertEq(table.handle(ServerRequest("HEAD", "/livez")).status, 200)
   assertEq(table.handle(ServerRequest("DELETE", "/livez")).status, 405)
 
-@test(
-  "the README's claims hold of its block form and of its builder form, before the lifecycle is ready and while it is"
-)
+@test("the README's claims hold of its block form and of its builder form, before the lifecycle is ready and while it is")
 readmeForms()
   val u = up()
   defer u.close()
@@ -78,9 +72,7 @@ readmeMain()
   assert(ended.ok.get.drained)
   assertEq(describe(http.get(base() + "/items")), "refused")
 
-@test(
-  "the README's prefix: mounted under `/health`, the routes are `/health/livez` and `/health/readyz`"
-)
+@test("the README's prefix: mounted under `/health`, the routes are `/health/livez` and `/health/readyz`")
 readmePrefix()
   val ops = readmeOps(idle())
   val table = compiled(router().mount("/health", ops.routes()))

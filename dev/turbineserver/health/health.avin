@@ -66,9 +66,8 @@ private tidy(reason: string) -> string
 // A check for the summary's lines: a name is one line of printable characters.
 private checkName(name: string) -> string
   if name.isEmpty then fail("a check named \"\": a name is at least one character")
-  if name.exists(c -> c < ' ' or c == '\u{7f}') then fail(
-    "a check's name holds a control character"
-  )
+  if name.exists(c -> c < ' ' or c == '\u{7f}')
+    fail("a check's name holds a control character")
   name
 
 // The summary's line for one outcome.

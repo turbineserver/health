@@ -20,9 +20,7 @@ bare()
   assertEq(show(h.ready(req("/readyz"))), "200 ok| Some(no-store)")
   assertEq(h.livePath + " " + h.readyPath, "/livez /readyz")
 
-@test(
-  "readiness with a passing, a failing and a timing-out check fails, listed under `?verbose` only"
-)
+@test("readiness with a passing, a failing and a timing-out check fails, listed under `?verbose` only")
 mixedOutcomes()
   val u = up()
   defer u.close()
@@ -143,9 +141,7 @@ failingWhileReady()
   val h = health(u.life, [check("db", () -> Err("down"))])
   assertEq(show(h.ready(req("/readyz?verbose"))), "503 [-] db failed: down|failed| Some(no-store)")
 
-@test(
-  "a draining lifecycle answers 503 without asking the checks, naming the state; liveness is untouched"
-)
+@test("a draining lifecycle answers 503 without asking the checks, naming the state; liveness is untouched")
 draining()
   val u = up(grace = millis(600))
   val asked = Atomic(0)
@@ -171,9 +167,7 @@ stopped()
   )
   assertEq(show(h.live(req("/livez"))), "200 ok| Some(no-store)")
 
-@test(
-  "readiness follows the lifecycle through every state, asking the checks only while it is ready"
-)
+@test("readiness follows the lifecycle through every state, asking the checks only while it is ready")
 everyState()
   val asked = Atomic(0)
   val u = up(grace = millis(600))

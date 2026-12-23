@@ -16,10 +16,8 @@ blockApp(h: Health) -> Router = router
   mount("/", h.routes())
 
 // The same app, built.
-builtApp(h: Health) -> Router = router().get(
-  "/",
-  _ -> Response.text(200, "home"),
-).mount("/", h.routes())
+builtApp(h: Health) -> Router =
+  router().get("/", _ -> Response.text(200, "home")).mount("/", h.routes())
 
 // What the table of an app with `h`'s routes at `/` answers.
 rootAnswers(app: (Health) -> Router)

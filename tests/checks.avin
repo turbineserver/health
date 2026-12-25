@@ -7,7 +7,7 @@ module tests
 // and a long one tidied; the traps of a check's name and timeout and of a path.
 import avin.threads.{Atomic, sleep}
 import avin.time.{millis, monotonic, seconds}
-import dev.turbineserver.health.{check, health, Health}
+import dev.turbineserver.health.{check, Check, health, Health}
 import dev.turbineserver.turbine.Lifecycle
 
 @test("liveness and readiness with no checks are ok, at the default paths")
@@ -232,3 +232,23 @@ zeroTimeoutTrap()
 @test(should_trap: "it is more than zero")
 negativeTimeoutTrap()
   _ = check("db", () -> Ok(()), timeout = millis(-5))
+
+@test(should_trap: "a check named \"\": a name is at least one character")
+constructedEmptyNameTrap()
+  _ = Check("", () -> Ok(()))
+
+@test(should_trap: "a check's name holds a control character")
+constructedControlNameTrap()
+  _ = Check("db\nmain", () -> Ok(()))
+
+@test(should_trap: "a check with a timeout of 0s: it is more than zero")
+constructedTimeoutTrap()
+  _ = Check("db", () -> Ok(()), millis(0))
+
+@test(should_trap: "a live path of `alive`: it begins with `/`")
+constructedLivePathTrap()
+  _ = Health(Vector.empty[Check](), Vector.empty[Check](), idle(), "alive", "/readyz")
+
+@test(should_trap: "a ready path of `ready`: it begins with `/`")
+constructedReadyPathTrap()
+  _ = Health(Vector.empty[Check](), Vector.empty[Check](), idle(), "/livez", "ready")

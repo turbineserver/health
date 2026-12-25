@@ -8,7 +8,7 @@ ready while its services start, ready while it serves, not ready again as soon a
 
 ```hocon
 dependencies {
-  health { git = "github.com/turbineserver/health", version = "0.0.7" }
+  health { git = "github.com/turbineserver/health", version = "0.0.8" }
 }
 ```
 
@@ -86,7 +86,8 @@ A failure's reason is put on one line and cut at 200 characters. A lifecycle tha
 A path not beginning with `/` traps. `check(name, probe, timeout = seconds(2))` makes a check: `probe`
 answers `Ok(())` where all is well or `Err(reason)`, and runs on a thread of its own each time the
 route is asked; one still running at `timeout` is reported as timed out and left to end on its own.
-An empty name, a name holding a control character, or a timeout of zero or less traps. A probe that
+An empty name, a name holding a control character, or a timeout of zero or less traps. `Check` and
+`Health` hold these rules as invariants, so their constructors trap as `check` and `health` do. A probe that
 traps stops the program, as any thread's trap does, so it answers its failures as `Err`.
 
 A `Health` may be shared between threads: `live(request)` and `ready(request)` are the two handlers,

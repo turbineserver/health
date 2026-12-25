@@ -20,7 +20,9 @@ bare()
   assertEq(show(h.ready(req("/readyz"))), "200 ok| Some(no-store)")
   assertEq(h.livePath + " " + h.readyPath, "/livez /readyz")
 
-@test("readiness with a passing, a failing and a timing-out check fails, listed under `?verbose` only")
+@test(
+  "readiness with a passing, a failing and a timing-out check fails, listed under `?verbose` only"
+)
 mixedOutcomes()
   val u = up()
   defer u.close()
@@ -167,7 +169,9 @@ stopped()
   )
   assertEq(show(h.live(req("/livez"))), "200 ok| Some(no-store)")
 
-@test("readiness follows the lifecycle through every state, asking the checks only while it is ready")
+@test(
+  "readiness follows the lifecycle through every state, asking the checks only while it is ready"
+)
 everyState()
   val asked = Atomic(0)
   val u = up(grace = millis(600))

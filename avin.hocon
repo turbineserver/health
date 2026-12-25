@@ -1,5 +1,5 @@
-package { name = "health", version = "0.0.6", avin = "0.0.82", description = "Health routes for turbine: a router of liveness and readiness routes built from named checks, with readiness following the application lifecycle" }
+package { name = "health", version = "0.0.7", avin = "0.0.83", description = "Health routes for turbine: a router of liveness and readiness routes built from named checks, with readiness following the application lifecycle" }
 
 dependencies {
-  turbine { git = "github.com/turbineserver/turbine", version = "0.0.24" }
+  turbine { git = "github.com/turbineserver/turbine", version = "0.0.26" }
 }
